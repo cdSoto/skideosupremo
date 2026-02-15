@@ -4,13 +4,19 @@ import com.radiantbyte.novaclient.game.InterceptablePacket
 import com.radiantbyte.novaclient.game.Module
 import com.radiantbyte.novaclient.game.ModuleCategory
 import com.radiantbyte.novaclient.game.entity.*
+import org.cloudburstmc.math.vector.Vector2f
+import org.cloudburstmc.math.vector.Vector3f
 import org.cloudburstmc.protocol.bedrock.data.entity.EntityDataMap
 import org.cloudburstmc.protocol.bedrock.data.entity.EntityDataTypes
 import org.cloudburstmc.protocol.bedrock.data.entity.EntityEventType
+import org.cloudburstmc.protocol.bedrock.data.inventory.ItemUseOnEntityTransactionData
+import org.cloudburstmc.protocol.bedrock.data.inventory.TransactionType
 import org.cloudburstmc.protocol.bedrock.packet.EntityEventPacket
+import org.cloudburstmc.protocol.bedrock.packet.InventoryTransactionPacket
 import org.cloudburstmc.protocol.bedrock.packet.PlayerAuthInputPacket
 import org.cloudburstmc.protocol.bedrock.packet.SetEntityDataPacket
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.*
 
 class HitboxModule : Module("hitbox", ModuleCategory.Combat) {
 
@@ -22,12 +28,15 @@ class HitboxModule : Module("hitbox", ModuleCategory.Combat) {
 
     private val particleCount by intValue("particles", 8, 4..16)
     private val visualizeHitbox by boolValue("visualize", true)
+    private val silentAim by boolValue("silent_aim", true)
 
     private var lastUpdateTime = 0L
-    private val updateInterval = 1500L
+    private val updateInterval = 500L
 
     private var lastParticleTime = 0L
     private val particleInterval = 500L
+
+    private var lastTargetId = -1L
 
     // Guarda valores originales para restaurar bien
     private val originalSizes = ConcurrentHashMap<Long, Pair<Float, Float>>()
@@ -39,7 +48,29 @@ class HitboxModule : Module("hitbox", ModuleCategory.Combat) {
         if (!isEnabled) return
 
         val packet = interceptablePacket.packet
+
+        if (packet is InventoryTransactionPacket && packet.transactionType == TransactionType.ITEM_USE_ON_ENTITY) {
+            val data = packet.transactionData as? ItemUseOnEntityTransactionData
+            if (data != null && data.actionType == ItemUseOnEntityTransactionData.ActionType.ATTACK) {
+                data.clickPosition = Vector3f.ZERO
+                if (silentAim) {
+                    lastTargetId = data.runtimeEntityId
+                }
+            }
+        }
+
         if (packet !is PlayerAuthInputPacket) return
+
+        if (silentAim && lastTargetId != -1L) {
+            val target = session.level.entityMap[lastTargetId]
+            if (target != null) {
+                val targetPos = target.position.add(0f, (target.entityData?.getFloat(EntityDataTypes.HEIGHT) ?: 1.8f) / 2f, 0f)
+                val rotation = getRotation(packet.position, targetPos)
+                packet.rotation = rotation
+                packet.headRotation = rotation.y
+            }
+            lastTargetId = -1L
+        }
 
         val now = System.currentTimeMillis()
         if (now - lastUpdateTime < updateInterval) return
@@ -101,6 +132,16 @@ class HitboxModule : Module("hitbox", ModuleCategory.Combat) {
 
         appliedSizes.clear()
         originalSizes.clear()
+    }
+
+    private fun getRotation(from: Vector3f, to: Vector3f): Vector2f {
+        val dx = (to.x - from.x).toDouble()
+        val dy = (to.y - from.y).toDouble()
+        val dz = (to.z - from.z).toDouble()
+        val distance = sqrt(dx * dx + dz * dz)
+        val yaw = Math.toDegrees(atan2(-dx, dz)).toFloat()
+        val pitch = Math.toDegrees(-atan2(dy, distance)).toFloat()
+        return Vector2f.from(pitch, yaw)
     }
 
     private fun visualize(entity: Entity) {
